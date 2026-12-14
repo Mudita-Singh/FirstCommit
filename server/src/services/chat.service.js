@@ -108,6 +108,10 @@ async function generateChatResponse(
   context
 ) {
   try {
+    if (!process.env.GEMINI_API_KEY) {
+      throw new Error('GEMINI_API_KEY is not configured on the server.')
+    }
+
     const client = new GoogleGenerativeAI(
       process.env.GEMINI_API_KEY
     )
@@ -149,15 +153,18 @@ async function generateChatResponse(
       }
     })
 
-    // Build chat history for Gemini
-    let geminiHistory = history.slice(-10).map(msg => ({
-      role: msg.role === 'user' ? 'user' : 'model',
-      parts: [{ text: msg.content }]
-    }))
-
-    // Gemini history MUST start with a 'user' message
-    while (geminiHistory.length > 0 && geminiHistory[0].role === 'model') {
-      geminiHistory.shift()
+    // Build chat history for Gemini (must alternate user/model and start with user)
+    let geminiHistory = []
+    for (const msg of (Array.isArray(history) ? history : []).slice(-10)) {
+      if (!msg?.content || msg.isError) continue
+      const role = msg.role === 'user' ? 'user' : 'model'
+      if (geminiHistory.length === 0 && role === 'model') continue
+      const prev = geminiHistory[geminiHistory.length - 1]
+      if (prev && prev.role === role) {
+        prev.parts[0].text += `\n${msg.content}`
+      } else {
+        geminiHistory.push({ role, parts: [{ text: String(msg.content) }] })
+      }
     }
 
     const chat = model.startChat({

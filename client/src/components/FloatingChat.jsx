@@ -242,9 +242,10 @@ export default function FloatingChat({
         issues
       }
       
+      const cleanHistory = messages.filter(m => !m.isError && m.content)
       const response = await sendChatMessage(
         text,
-        messages,
+        cleanHistory,
         context
       )
       
@@ -259,11 +260,20 @@ export default function FloatingChat({
       }
       
     } catch (error) {
+      const msg = error?.message || ''
+      const isQuota = msg.toLowerCase().includes('quota') || msg.toLowerCase().includes('daily limit')
+      const isNetwork = msg.includes('Failed to fetch') || msg.includes('NetworkError')
+      let displayError = '❌ Something went wrong. Please try again.'
+      if (isQuota) {
+        displayError = '⚠️ Daily AI limit reached. Please try again tomorrow.'
+      } else if (isNetwork) {
+        displayError = '❌ Unable to reach the server. Please check that the backend is running and try again.'
+      } else if (msg) {
+        displayError = `❌ ${msg}`
+      }
       setMessages(prev => [...prev, {
         role: 'assistant',
-        content: error.message?.includes('quota')
-          ? '⚠️ Daily AI limit reached. Please try again tomorrow.'
-          : '❌ Something went wrong. Please try again.',
+        content: displayError,
         isError: true
       }])
     } finally {
