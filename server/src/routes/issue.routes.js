@@ -4,7 +4,7 @@
  */
 const express = require('express');
 const router = express.Router();
-const { fetchRepoIssues, analyzeIssue } = require('../services/issue.service');
+const { fetchRepoIssues, analyzeIssue, isFallbackAnalysis } = require('../services/issue.service');
 const { getCached, setCached } = require('../services/cache.service');
 
 const GEMINI_MODEL = process.env.GEMINI_MODEL || 'gemini-2.5-flash';
@@ -93,17 +93,20 @@ router.post('/analyze', async (req, res) => {
     });
   }
 
-  const cacheKey = `issueAnalysis:v5:${owner}:${repo}:${issueNumber}`;
+  const cacheKey = `issueAnalysis:v6:${owner}:${repo}:${issueNumber}`;
 
   try {
-    // 1. Check Cache
+    // 1. Check Cache (ignore any fallback responses if present)
     const cachedData = await getCached(cacheKey, GEMINI_MODEL);
-    if (cachedData) {
+    if (cachedData && !isFallbackAnalysis(cachedData)) {
       console.log('CACHE HIT (issue analysis):', cacheKey);
       return res.status(200).json({
         analysis: cachedData,
         fromCache: true
       });
+    }
+    if (cachedData) {
+      console.warn('Ignoring cached fallback issue analysis:', cacheKey);
     }
 
     console.log('CACHE MISS (issue analysis):', cacheKey);
@@ -125,8 +128,10 @@ router.post('/analyze', async (req, res) => {
       throw error;
     }
 
-    // 3. Save to Cache
-    await setCached(cacheKey, GEMINI_MODEL, 'issueAnalysis', analysis, 86400);
+    // 3. Save to Cache (never cache fallback responses)
+    if (!isFallbackAnalysis(analysis)) {
+      await setCached(cacheKey, GEMINI_MODEL, 'issueAnalysis', analysis, 86400);
+    }
 
     return res.status(200).json({
       analysis,

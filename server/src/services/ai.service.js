@@ -958,6 +958,8 @@ module.exports = {
   generateReadingList,
   generateFileExplanation,
   generateBlockExplanation,
-  RAW_PROMPT_STRING
+  RAW_PROMPT_STRING,
+  callWithRetry,
+  safeParseJSON
 };
 

@@ -4,6 +4,7 @@
  */
 const { GoogleGenerativeAI } = require('@google/generative-ai');
 const { queryRelevantChunks } = require('./pinecone.service');
+const { callWithRetry, safeParseJSON } = require('./ai.service');
 
 /**
  * detectDifficulty Helper
@@ -132,6 +133,21 @@ async function fetchRepoIssues(owner, repo) {
 }
 
 /**
+ * Returns true if an issue analysis object is a hardcoded fallback response
+ * rather than a real AI-generated analysis, so callers never cache or serve it.
+ */
+function isFallbackAnalysis(analysis) {
+  if (!analysis || typeof analysis !== 'object') return true;
+  if (analysis.isFallback === true) return true;
+  return (
+    analysis.difficultyReason === 'Estimated from issue title' &&
+    Array.isArray(analysis.filesToTouch) &&
+    analysis.filesToTouch.length === 0 &&
+    analysis.totalLinesOfCode === 0
+  );
+}
+
+/**
  * analyzeIssue
  * Uses Gemini AI to determine which files to modify to fix the GitHub issue.
  */
@@ -140,6 +156,7 @@ async function analyzeIssue(owner, repo, issue, fileTree) {
   const apiKey = process.env.GEMINI_API_KEY;
 
   const fallback = {
+    isFallback: true,
     summary: `This issue is about: "${issue.title}". Read the full description on GitHub for details.`,
     whyItMatters: 'Understanding this issue helps keep the application robust and error-free.',
     startHere: [
@@ -158,9 +175,13 @@ async function analyzeIssue(owner, repo, issue, fileTree) {
     groundedFiles: []
   };
 
-  if (!apiKey) {
-    console.warn('⚠️ GEMINI_API_KEY is missing. Returning fallback issue analysis.');
+  if (process.env.USE_MOCK === 'true') {
+    console.warn('USE_MOCK=true — returning fallback issue analysis.');
     return fallback;
+  }
+
+  if (!apiKey) {
+    throw new Error('GEMINI_API_KEY environment variable is missing.');
   }
 
   // 1. Retrieve RAG code chunks from Pinecone vector database
@@ -197,11 +218,12 @@ async function analyzeIssue(owner, repo, issue, fileTree) {
       model: GEMINI_MODEL
     });
 
+    const issueBodyText = issue.body ? issue.body.slice(0, 12000) : '';
     const prompt = `You are helping a first-time open source contributor fix a GitHub issue. Be specific and actionable.
 
 Repository: ${owner}/${repo}
 Issue #${issue.number}: ${issue.title}
-${issue.body ? `Description:\n${issue.body}` : 'No description provided - analyze from title only.'}
+${issueBodyText ? `Description:\n${issueBodyText}` : 'No description provided - analyze from title only.'}
 
 Repository files:
 ${fileTree.slice(0, 150).join('\n')}
@@ -245,36 +267,17 @@ Rules:
 - totalLinesOfCode: sum of all filesToTouch lineCount values.
 - If issue body is empty, base everything on title only. Lower confidence scores, fewer files, vaguer steps.`;
 
-    const result = await model.generateContent({
+    const result = await callWithRetry(() => model.generateContent({
       contents: [{ role: 'user', parts: [{ text: prompt }] }],
       generationConfig: {
         temperature: 0,
-        responseMimeType: 'application/json'
+        responseMimeType: 'application/json',
+        maxOutputTokens: 4096
       }
-    });
+    }));
 
     const responseText = result.response.text();
-    
-    let rawText = responseText;
-
-    // Remove ALL possible markdown wrappers
-    rawText = rawText
-      .replace(/^[\s\S]*?```(?:json)?\s*/i, '')
-      .replace(/\s*```[\s\S]*$/i, '')
-      .trim();
-
-    // If still not starting with {, find the JSON
-    if (!rawText.startsWith('{')) {
-      const match = rawText.match(/\{[\s\S]*\}/)
-      if (match) rawText = match[0]
-    }
-
-    console.log('=== RAW GEMINI RESPONSE ===')
-    console.log(rawText)
-    console.log('=== END RESPONSE ===')
-
-    const analysis = JSON.parse(rawText)
-    const parsedData = analysis;
+    const parsedData = safeParseJSON(responseText);
 
     if (typeof parsedData !== 'object' || parsedData === null) {
       throw new Error('AI output was not in the expected object structure.');
@@ -300,11 +303,15 @@ Rules:
     };
   } catch (error) {
     console.error('Error analyzing issue with Gemini:', error);
-    return fallback;
+    if (process.env.USE_MOCK === 'true') {
+      return fallback;
+    }
+    throw error;
   }
 }
 
 module.exports = {
   fetchRepoIssues,
-  analyzeIssue
+  analyzeIssue,
+  isFallbackAnalysis
 };
