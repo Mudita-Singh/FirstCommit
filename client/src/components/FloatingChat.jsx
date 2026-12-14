@@ -235,11 +235,19 @@ export default function FloatingChat({
     setIsLoading(true)
 
     try {
+      // Omit raw issue bodies & trim fileTree — the server loads issues from cache/GitHub
+      // and slices fileTree, avoiding oversized payloads and WAF 403 blocks on issue text.
       const context = {
-        owner, repo, description,
-        techStack, fileTree,
-        currentTab, selectedIssue, selectedFile,
-        issues
+        owner,
+        repo,
+        description,
+        techStack,
+        fileTree: Array.isArray(fileTree) ? fileTree.slice(0, 100) : [],
+        currentTab,
+        selectedIssue: selectedIssue
+          ? { number: selectedIssue.number, title: selectedIssue.title }
+          : null,
+        selectedFile: getDisplayFileName() || null
       }
       
       const cleanHistory = messages.filter(m => !m.isError && m.content)

@@ -54,8 +54,11 @@ Current context:`
 
   if (selectedIssue) {
     prompt += `\nUser is looking at issue #${selectedIssue.number}: "${selectedIssue.title}"`
-    if (selectedIssue.body) {
-      prompt += `\nIssue description: ${selectedIssue.body.slice(0, 500)}`
+    const issueBody =
+      selectedIssue.body ||
+      context.issues?.find(i => i.number === selectedIssue.number)?.body
+    if (issueBody) {
+      prompt += `\nIssue description: ${issueBody.slice(0, 500)}`
     }
   }
 
